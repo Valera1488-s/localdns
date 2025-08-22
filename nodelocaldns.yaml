@@ -1,0 +1,211 @@
+# Copyright 2018 The Kubernetes Authors.  # Авторские права на файл
+#
+# Licensed under the Apache License, Version 2.0 (the "License");  # Лицензия Apache 2.0
+# you may not use this file except in compliance with the License.  # Использовать только по лицензии
+# You may obtain a copy of the License at  # Где взять лицензию
+#
+#     http://www.apache.org/licenses/LICENSE-2.0  # Ссылка на лицензию
+#
+# Unless required by applicable law or agreed to in writing, software  # Если не требуется по закону
+# distributed under the License is distributed on an "AS IS" BASIS,  # ПО предоставляется "как есть"
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  # Без гарантий
+# See the License for the specific language governing permissions and  # Подробнее в лицензии
+# limitations under the License.  # Ограничения в лицензии
+#
+
+apiVersion: v1  # Версия API Kubernetes
+kind: ServiceAccount  # Тип ресурса - сервисный аккаунт
+metadata:  # Метаданные объекта
+  name: node-local-dns  # Имя сервисного аккаунта
+  namespace: kube-system  # Пространство имён
+  labels:  # Метки для объекта
+    kubernetes.io/cluster-service: "true"  # Метка для системных сервисов
+    addonmanager.kubernetes.io/mode: Reconcile  # Управление через addon manager
+---
+apiVersion: v1  # Версия API
+kind: Service  # Тип ресурса - сервис
+metadata:
+  name: kube-dns-upstream  # Имя сервиса
+  namespace: kube-system  # Пространство имён
+  labels:
+    k8s-app: kube-dns  # Метка приложения
+    kubernetes.io/cluster-service: "true"  # Системный сервис
+    addonmanager.kubernetes.io/mode: Reconcile  # Управление через addon manager
+    kubernetes.io/name: "KubeDNSUpstream"  # Имя для идентификации
+spec:
+  ports:  # Описываем порты сервиса
+  - name: dns  # Имя порта
+    port: 53  # Порт сервиса
+    protocol: UDP  # Протокол UDP
+    targetPort: 53  # Порт на поде
+  - name: dns-tcp  # Имя порта
+    port: 53  # Порт сервиса
+    protocol: TCP  # Протокол TCP
+    targetPort: 53  # Порт на поде
+  selector:
+    k8s-app: kube-dns  # Селектор для выбора подов
+---
+apiVersion: v1  # Версия API
+kind: ConfigMap  # Тип ресурса - ConfigMap
+metadata:
+  name: node-local-dns  # Имя ConfigMap
+  namespace: kube-system  # Пространство имён
+  labels:
+    addonmanager.kubernetes.io/mode: Reconcile  # Управление через addon manager
+data:
+  Corefile: |  # Основной конфиг для CoreDNS
+    cluster.local:53 {  # Зона cluster.local на 53 порту
+        errors  # Логировать ошибки
+        cache {  # Кэширование запросов
+                success 9984 30  # Кэш успешных ответов
+                denial 9984 5  # Кэш отказов
+        }
+        reload  # Автоматическая перезагрузка при изменениях
+        loop  # Защита от зацикливания
+        bind 0.0.0.0   # Привязка ко всем интерфейсам
+        forward . 10.96.0.10 {  # Пересылка запросов на kube-dns
+                force_tcp  # Использовать TCP
+        }
+        prometheus :9253  # Метрики на порту 9253
+        health :8080  # Проверка здоровья на всех интерфейсах
+        }
+    in-addr.arpa:53 {  # Зона обратного поиска IPv4
+        errors  # Логировать ошибки
+        cache 30  # Кэшировать 30 секунд
+        reload  # Автоматическая перезагрузка
+        loop  # Защита от зацикливания
+        bind 0.0.0.0  # Привязка ко всем интерфейсам
+        forward . 10.96.0.10 {  # Пересылка запросов на kube-dns
+                force_tcp  # Использовать TCP
+        }
+        prometheus :9253  # Метрики
+        }
+    ip6.arpa:53 {  # Зона обратного поиска IPv6
+        errors  # Логировать ошибки
+        cache 30  # Кэшировать 30 секунд
+        reload  # Автоматическая перезагрузка
+        loop  # Защита от зацикливания
+        bind 0.0.0.0  # Привязка ко всем интерфейсам
+        forward . 10.96.0.10 {  # Пересылка запросов на kube-dns
+                force_tcp  # Использовать TCP
+        }
+        prometheus :9253  # Метрики
+        }
+    .:53 {  # Все остальные запросы (root-зона)
+        errors  # Логировать ошибки
+        cache 30  # Кэшировать 30 секунд
+        reload  # Автоматическая перезагрузка
+        loop  # Защита от зацикливания
+        bind 0.0.0.0  # Привязка ко всем интерфейсам
+        forward . __PILLAR__UPSTREAM__SERVERS__  # Пересылка на внешние DNS
+        prometheus :9253  # Метрики
+        }
+---
+apiVersion: apps/v1  # Версия API для DaemonSet
+kind: DaemonSet  # Тип ресурса - DaemonSet
+metadata:
+  name: node-local-dns  # Имя DaemonSet
+  namespace: kube-system  # Пространство имён
+  labels:
+    k8s-app: node-local-dns  # Метка приложения
+    kubernetes.io/cluster-service: "true"  # Системный сервис
+    addonmanager.kubernetes.io/mode: Reconcile  # Управление через addon manager
+spec:
+  updateStrategy:  # Стратегия обновления
+    rollingUpdate:
+      maxUnavailable: 10%  # Максимум 10% недоступных подов при обновлении
+  selector:
+    matchLabels:
+      k8s-app: node-local-dns  # Селектор для подов
+  template:
+    metadata:
+      labels:
+        k8s-app: node-local-dns  # Метка для подов
+      annotations:
+        prometheus.io/port: "9253"  # Аннотация для Prometheus (порт)
+        prometheus.io/scrape: "true"  # Аннотация для Prometheus (разрешить сбор)
+    spec:
+      priorityClassName: system-node-critical  # Класс приоритета (критичный)
+      serviceAccountName: node-local-dns  # Используемый сервисный аккаунт
+      hostNetwork: true  # Использовать сеть хоста для перехвата DNS
+      dnsPolicy: ClusterFirst  # Use cluster DNS first
+      tolerations:  # Толерантности для размещения на любых нодах
+      - key: "CriticalAddonsOnly"
+        operator: "Exists"
+      - effect: "NoExecute"
+        operator: "Exists"
+      - effect: "NoSchedule"
+        operator: "Exists"
+      containers:
+      - name: node-cache  # Имя контейнера
+        image: registry.k8s.io/dns/k8s-dns-node-cache:1.26.4  # Образ контейнера
+        resources:
+          requests:
+            cpu: 25m  # Запрашиваемое CPU
+            memory: 5Mi  # Запрашиваемая память
+        args: [ "-localip", "169.254.20.10,10.96.0.10", "-conf", "/etc/Corefile", "-upstreamsvc", "kube-dns-upstream" ]  # Слушать на локальном IP (169.254.20.10) и сервисном IP kube-dns (10.96.0.10)
+        securityContext:
+          capabilities: 
+            add:
+            - NET_ADMIN  # Добавляем возможность управления сетью
+        ports:
+        - containerPort: 53  # Открываем порт 53 UDP
+          name: dns
+          protocol: UDP
+        - containerPort: 53  # Открываем порт 53 TCP
+          name: dns-tcp
+          protocol: TCP
+        - containerPort: 9253  # Открываем порт для метрик
+          name: metrics
+          protocol: TCP
+        livenessProbe:  # Проверка живости контейнера
+          httpGet:
+            path: /health  # Путь для проверки
+            port: 8080  # Порт для проверки
+          initialDelaySeconds: 60  # Задержка перед первой проверкой
+          timeoutSeconds: 5  # Таймаут проверки
+        volumeMounts:  # Монтируемые тома
+        - name: config-volume  # Монтируем конфиг CoreDNS
+          mountPath: /etc/coredns
+        - name: kube-dns-config  # Монтируем конфиг kube-dns
+          mountPath: /etc/kube-dns
+      volumes:  # Описываем тома
+      - name: config-volume
+        configMap:
+          name: node-local-dns  # Используем ConfigMap node-local-dns
+          items:
+            - key: Corefile  # Ключ Corefile
+              path: Corefile.base  # Путь в контейнере
+      - name: kube-dns-config
+        configMap:
+          name: kube-dns  # Используем ConfigMap kube-dns
+          optional: true  # Необязательный
+---
+# NodeLocal DNS сервис для подключения подов
+apiVersion: v1  # Версия API
+kind: Service  # Тип ресурса - сервис
+metadata:
+  name: node-local-dns  # Имя сервиса
+  namespace: kube-system  # Пространство имён
+  labels:
+    k8s-app: node-local-dns  # Метка приложения
+  annotations:
+    prometheus.io/port: "9253"  # Аннотация для Prometheus (порт)
+    prometheus.io/scrape: "true"  # Аннотация для Prometheus (разрешить сбор)
+spec:
+  clusterIP: 10.96.0.53  # Кластерный IP в валидном диапазоне
+  ports:
+  - name: dns  # Имя порта
+    port: 53  # Порт сервиса
+    protocol: UDP  # Протокол UDP
+    targetPort: 53  # Порт на поде
+  - name: dns-tcp  # Имя порта
+    port: 53  # Порт сервиса
+    protocol: TCP  # Протокол TCP
+    targetPort: 53  # Порт на поде
+  - name: metrics  # Имя порта
+    port: 9253  # Порт сервиса
+    protocol: TCP  # Протокол TCP
+    targetPort: 9253  # Порт на поде
+  selector:
+    k8s-app: node-local-dns  # Селектор для подов
